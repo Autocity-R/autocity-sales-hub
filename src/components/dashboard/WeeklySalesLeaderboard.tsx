@@ -11,6 +11,31 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Trophy, Medal, Award, TrendingUp } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { nlDate, nlDayStart } from "@/lib/omzet";
+
+/** Weekgrenzen [maandag 00:00 NL, volgende maandag 00:00 NL) in Europe/Amsterdam. */
+export function getAmsterdamWeekBounds(now: Date = new Date()) {
+  const [y, m, d] = nlDate(now).split("-").map(Number);
+  const dayOfWeek = new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0=zo, 1=ma..6=za
+  const daysSinceMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+
+  const mondayUtc = new Date(Date.UTC(y, m - 1, d - daysSinceMonday));
+  const sundayUtc = new Date(Date.UTC(y, m - 1, d - daysSinceMonday + 6));
+  const nextMondayUtc = new Date(Date.UTC(y, m - 1, d - daysSinceMonday + 7));
+
+  const startDay = mondayUtc.toISOString().slice(0, 10);
+  const endDay = sundayUtc.toISOString().slice(0, 10);
+  const nextWeekStartDay = nextMondayUtc.toISOString().slice(0, 10);
+
+  return {
+    startDay,
+    endDay,
+    startIso: nlDayStart(startDay),
+    endExclusiveIso: nlDayStart(nextWeekStartDay),
+    startLabel: mondayUtc.toLocaleDateString("nl-NL", { timeZone: "UTC", day: "numeric", month: "short" }),
+    endLabel: sundayUtc.toLocaleDateString("nl-NL", { timeZone: "UTC", day: "numeric", month: "short" }),
+  };
+}
 
 interface WeeklySalesData {
   id: string;
@@ -29,21 +54,12 @@ const WeeklySalesLeaderboard = () => {
   const { data: weeklyStats, isLoading } = useQuery({
     queryKey: ["weeklySalesLeaderboard"],
     queryFn: async (): Promise<WeeklySalesData[]> => {
-      // Bereken huidige week (maandag 00:00 t/m zondag 23:59)
-      const now = new Date();
-      const currentWeekStart = new Date(now);
-      const day = now.getDay();
-      const diff = now.getDate() - day + (day === 0 ? -6 : 1);
-      currentWeekStart.setDate(diff);
-      currentWeekStart.setHours(0, 0, 0, 0);
-
-      const currentWeekEnd = new Date(currentWeekStart);
-      currentWeekEnd.setDate(currentWeekStart.getDate() + 6);
-      currentWeekEnd.setHours(23, 59, 59, 999);
+      // Bereken huidige week in Europe/Amsterdam [maandag 00:00, volgende maandag 00:00)
+      const { startDay, endDay, startIso, endExclusiveIso } = getAmsterdamWeekBounds();
 
       console.log('📊 Fetching weekly sales for:', {
-        start: currentWeekStart.toISOString(),
-        end: currentWeekEnd.toISOString()
+        start: startIso,
+        end: endExclusiveIso
       });
 
       // Include afgeleverd to get complete picture - will categorize by salesType
@@ -56,12 +72,11 @@ const WeeklySalesLeaderboard = () => {
           sold_by_user_id,
           details
         `)
-        .in('status', ['verkocht_b2b', 'verkocht_b2c', 'afgeleverd'])
-        .neq('status', 'extern')
         .not('sold_date', 'is', null)
+        .in('status', ['verkocht_b2b', 'verkocht_b2c', 'afgeleverd'])
         .not('sold_by_user_id', 'is', null)
-        .gte('sold_date', currentWeekStart.toISOString())
-        .lte('sold_date', currentWeekEnd.toISOString());
+        .gte('sold_date', startIso)
+        .lt('sold_date', endExclusiveIso);
 
       if (error) {
         console.error("❌ Error fetching vehicles:", error);
@@ -74,13 +89,15 @@ const WeeklySalesLeaderboard = () => {
       const salespersonMap = new Map<string, WeeklySalesData>();
       
       // Fetch profile data separately to avoid foreign key errors
-      const userIds = [...new Set(vehicles?.map(v => v.sold_by_user_id).filter(Boolean))];
-      const { data: profiles } = await supabase
-        .from('profiles')
-        .select('id, first_name, last_name, email')
-        .in('id', userIds);
+      const userIds = [...new Set(vehicles?.map(v => v.sold_by_user_id).filter((id): id is string => Boolean(id)))];
+      const profilesRes = userIds.length
+        ? await supabase
+            .from('profiles')
+            .select('id, first_name, last_name, email')
+            .in('id', userIds)
+        : null;
 
-      const profileMap = new Map(profiles?.map(p => [p.id, p]) || []);
+      const profileMap = new Map(profilesRes?.data?.map(p => [p.id, p] as const) || []);
 
       vehicles?.forEach((vehicle) => {
         const sellerId = vehicle.sold_by_user_id;
@@ -111,8 +128,8 @@ const WeeklySalesLeaderboard = () => {
             id: sellerId,
             salesperson_id: sellerId,
             salesperson_name: salespersonName,
-            week_start_date: currentWeekStart.toISOString().split('T')[0],
-            week_end_date: currentWeekEnd.toISOString().split('T')[0],
+            week_start_date: startDay,
+            week_end_date: endDay,
             b2b_sales: 0,
             b2c_sales: 0,
             total_sales: 0
@@ -206,19 +223,8 @@ const WeeklySalesLeaderboard = () => {
   };
 
   const getCurrentWeekRange = () => {
-    const now = new Date();
-    const startOfWeek = new Date(now);
-    const day = now.getDay();
-    const diff = now.getDate() - day + (day === 0 ? -6 : 1); // Adjust when day is Sunday
-    startOfWeek.setDate(diff);
-    
-    const endOfWeek = new Date(startOfWeek);
-    endOfWeek.setDate(startOfWeek.getDate() + 6);
-    
-    return {
-      start: startOfWeek.toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' }),
-      end: endOfWeek.toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' })
-    };
+    const { startLabel, endLabel } = getAmsterdamWeekBounds();
+    return { start: startLabel, end: endLabel };
   };
 
   const weekRange = getCurrentWeekRange();
