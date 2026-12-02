@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { getAmsterdamMonthBounds } from "./useDashboardStats";
-import { aggregateMonthlySales, getAmsterdamYearBounds } from "./useMonthlySalesData";
+import { aggregateMonthlySales, getAmsterdamYearBounds, type MonthlySaleRow } from "./useMonthlySalesData";
 import { getAmsterdamWeekBounds } from "@/components/dashboard/WeeklySalesLeaderboard";
+import { fetchAllPages } from "@/lib/fetchAllPages";
 
 describe("Dashboard Amsterdam timezone bounds & monthly aggregation", () => {
   it("computes winter CET month bounds [Dec 1 00:00+01, Jan 1 00:00+01)", () => {
@@ -61,5 +62,32 @@ describe("Dashboard Amsterdam timezone bounds & monthly aggregation", () => {
     expect(dec.b2b).toBe(1);
     expect(dec.b2c).toBe(1);
     expect(dec.total).toBe(2);
+  });
+
+  it("fetches beyond Supabase's 1000-row cap via fetchAllPages so late-year sales are not truncated", async () => {
+    const allRows: MonthlySaleRow[] = [
+      ...Array.from({ length: 995 }, () => ({ status: "verkocht_b2c", sold_date: "2026-06-15T10:00:00Z", details: null })),
+      ...Array.from({ length: 34 }, () => ({ status: "verkocht_b2b", sold_date: "2026-11-15T10:00:00Z", details: null })),
+      ...Array.from({ length: 49 }, () => ({ status: "afgeleverd", sold_date: "2026-11-20T10:00:00Z", details: { salesType: "b2c" } })),
+      ...Array.from({ length: 2 }, () => ({ status: "verkocht_b2b", sold_date: "2026-12-01T10:00:00Z", details: null })),
+      ...Array.from({ length: 2 }, () => ({ status: "verkocht_b2c", sold_date: "2026-12-02T10:00:00Z", details: null })),
+    ];
+    expect(allRows).toHaveLength(1082);
+
+    const pagesRequested: Array<[number, number]> = [];
+    const fetched = await fetchAllPages<MonthlySaleRow>(async (from, to) => {
+      pagesRequested.push([from, to]);
+      return { data: allRows.slice(from, to + 1), error: null };
+    });
+
+    expect(pagesRequested).toEqual([
+      [0, 999],
+      [1000, 1999],
+    ]);
+    expect(fetched).toHaveLength(1082);
+
+    const res = aggregateMonthlySales(2026, fetched);
+    expect(res.find((m) => m.monthKey === "2026-11")).toMatchObject({ b2b: 34, b2c: 49, total: 83 });
+    expect(res.find((m) => m.monthKey === "2026-12")).toMatchObject({ b2b: 2, b2c: 2, total: 4 });
   });
 });

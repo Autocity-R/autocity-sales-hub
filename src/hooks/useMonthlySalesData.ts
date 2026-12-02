@@ -3,8 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { format } from "date-fns";
 import { nl } from "date-fns/locale";
 import { monthKeyOf, nlDate, nlDayStart } from "@/lib/omzet";
-
-const PAGE_SIZE = 1000;
+import { fetchAllPages } from "@/lib/fetchAllPages";
 
 export interface MonthlySaleRow {
   status: string;
@@ -76,9 +75,8 @@ export const useMonthlySalesData = () => {
       const { year, yearStart, yearEnd } = getAmsterdamYearBounds();
 
       // Paginate to avoid PostgREST's 1000-row cap on full-year sales (>1000 vehicles/year)
-      const vehicles: MonthlySaleRow[] = [];
-      for (let from = 0; ; from += PAGE_SIZE) {
-        const { data, error } = await supabase
+      const vehicles = await fetchAllPages<MonthlySaleRow>((from, to) =>
+        supabase
           .from("vehicles")
           .select("status, sold_date, details")
           .not("sold_date", "is", null)
@@ -86,13 +84,8 @@ export const useMonthlySalesData = () => {
           .gte("sold_date", yearStart)
           .lt("sold_date", yearEnd)
           .order("id", { ascending: true })
-          .range(from, from + PAGE_SIZE - 1);
-
-        if (error) throw error;
-        if (!data || data.length === 0) break;
-        vehicles.push(...data);
-        if (data.length < PAGE_SIZE) break;
-      }
+          .range(from, to)
+      );
 
       const monthlyData = aggregateMonthlySales(year, vehicles);
       console.log("📊 Monthly sales data:", { year, rows: vehicles.length, monthlyData });

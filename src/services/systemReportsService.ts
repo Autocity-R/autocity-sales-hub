@@ -1,6 +1,10 @@
 import { supabase } from "@/integrations/supabase/client";
+import type { Database } from "@/integrations/supabase/types";
 import { PerformanceData, ReportPeriod } from "@/types/reports";
 import { applyBranchFilter, type BranchFilter } from "@/contexts/BranchContext";
+import { fetchAllPages } from "@/lib/fetchAllPages";
+
+type VehicleRow = Database["public"]["Tables"]["vehicles"]["Row"];
 
 /**
  * Service for generating reports from actual system data
@@ -12,18 +16,24 @@ export class SystemReportsService {
   async getReportsData(period: ReportPeriod, branch?: BranchFilter): Promise<PerformanceData> {
     const { startDate, endDate } = period;
 
-    let query = supabase
-      .from('vehicles')
-      .select('*')
-      .in('status', ['verkocht_b2b', 'verkocht_b2c', 'afgeleverd'])
-      .neq('status', 'extern')
-      .not('sold_date', 'is', null)
-      .gte('sold_date', startDate)
-      .lte('sold_date', endDate);
-    query = applyBranchFilter(query, branch);
-    const { data: soldVehicles, error } = await query;
-
-    if (error) {
+    let soldVehicles: VehicleRow[];
+    try {
+      soldVehicles = await fetchAllPages<VehicleRow>((from, to) =>
+        applyBranchFilter(
+          supabase
+            .from('vehicles')
+            .select('*')
+            .in('status', ['verkocht_b2b', 'verkocht_b2c', 'afgeleverd'])
+            .neq('status', 'extern')
+            .not('sold_date', 'is', null)
+            .gte('sold_date', startDate)
+            .lte('sold_date', endDate),
+          branch
+        )
+          .order('id', { ascending: true })
+          .range(from, to)
+      );
+    } catch (error) {
       console.error("Error fetching sold vehicles:", error);
       throw error;
     }
@@ -196,23 +206,29 @@ export class SystemReportsService {
    */
   async getInventoryMetrics(branch?: BranchFilter) {
     try {
-      let sq = supabase.from('vehicles').select('*').eq('status', 'voorraad')
-      .neq('status', 'extern');
-      sq = applyBranchFilter(sq, branch);
-      const { data: stockVehicles, error: stockError } = await sq;
-
-      if (stockError) throw stockError;
-
-      let sdq = supabase
-        .from('vehicles')
-        .select('*')
-        .in('status', ['verkocht_b2b', 'verkocht_b2c', 'afgeleverd'])
-        .neq('status', 'extern')
-        .not('sold_date', 'is', null);
-      sdq = applyBranchFilter(sdq, branch);
-      const { data: soldVehicles, error: soldError } = await sdq;
-
-      if (soldError) throw soldError;
+      const [stockVehicles, soldVehicles] = await Promise.all([
+        fetchAllPages<VehicleRow>((from, to) =>
+          applyBranchFilter(
+            supabase.from('vehicles').select('*').eq('status', 'voorraad').neq('status', 'extern'),
+            branch
+          )
+            .order('id', { ascending: true })
+            .range(from, to)
+        ),
+        fetchAllPages<VehicleRow>((from, to) =>
+          applyBranchFilter(
+            supabase
+              .from('vehicles')
+              .select('*')
+              .in('status', ['verkocht_b2b', 'verkocht_b2c', 'afgeleverd'])
+              .neq('status', 'extern')
+              .not('sold_date', 'is', null),
+            branch
+          )
+            .order('id', { ascending: true })
+            .range(from, to)
+        ),
+      ]);
 
       // Calculate metrics
       const totalVehicles = stockVehicles?.length || 0;
@@ -252,16 +268,24 @@ export class SystemReportsService {
       // 1. Calculate average transport lead time (doorlooptijd)
       // Time from when vehicle was added to transport (location='onderweg') until it was marked as arrived
       // Get vehicles that have completed transport journey (were onderweg, now in showroom)
-      let ctq = supabase
-        .from('vehicles')
-        .select('*')
-        .neq('location', 'onderweg')
-        .neq('status', 'extern')
-        .not('purchase_date', 'is', null);
-      ctq = applyBranchFilter(ctq, branch);
-      const { data: completedTransportVehicles, error: completedError } = await ctq;
-
-      if (completedError) console.error('Error fetching completed transport:', completedError);
+      let completedTransportVehicles: VehicleRow[] = [];
+      try {
+        completedTransportVehicles = await fetchAllPages<VehicleRow>((from, to) =>
+          applyBranchFilter(
+            supabase
+              .from('vehicles')
+              .select('*')
+              .neq('location', 'onderweg')
+              .neq('status', 'extern')
+              .not('purchase_date', 'is', null),
+            branch
+          )
+            .order('id', { ascending: true })
+            .range(from, to)
+        );
+      } catch (completedError) {
+        console.error('Error fetching completed transport:', completedError);
+      }
 
       let avgTransportDays = 0;
       if (completedTransportVehicles && completedTransportVehicles.length > 0) {
@@ -286,26 +310,42 @@ export class SystemReportsService {
 
       // 2. Get vehicles currently in transport (onderweg)
       // This should match exactly what's shown in the Transport menu
-      let tvq = supabase.from('vehicles').select('*').eq('location', 'onderweg').neq('status', 'extern');
-      tvq = applyBranchFilter(tvq, branch);
-      const { data: transportVehicles, error: transportError } = await tvq;
-
-      if (transportError) console.error('Error fetching transport vehicles:', transportError);
+      let transportVehicles: VehicleRow[] = [];
+      try {
+        transportVehicles = await fetchAllPages<VehicleRow>((from, to) =>
+          applyBranchFilter(
+            supabase.from('vehicles').select('*').eq('location', 'onderweg').neq('status', 'extern'),
+            branch
+          )
+            .order('id', { ascending: true })
+            .range(from, to)
+        );
+      } catch (transportError) {
+        console.error('Error fetching transport vehicles:', transportError);
+      }
 
       const inTransportCount = transportVehicles?.length || 0;
 
       // 3. Get vehicles "in bestelling" (sold but still in transport/onderweg)
       // These are B2B/B2C sold vehicles that are still onderweg
-      let ovq = supabase
-        .from('vehicles')
-        .select('*')
-        .in('status', ['verkocht_b2b', 'verkocht_b2c'])
-        .neq('status', 'extern')
-        .eq('location', 'onderweg');
-      ovq = applyBranchFilter(ovq, branch);
-      const { data: orderedVehicles, error: orderedError } = await ovq;
-
-      if (orderedError) console.error('Error fetching ordered vehicles:', orderedError);
+      let orderedVehicles: VehicleRow[] = [];
+      try {
+        orderedVehicles = await fetchAllPages<VehicleRow>((from, to) =>
+          applyBranchFilter(
+            supabase
+              .from('vehicles')
+              .select('*')
+              .in('status', ['verkocht_b2b', 'verkocht_b2c'])
+              .neq('status', 'extern')
+              .eq('location', 'onderweg'),
+            branch
+          )
+            .order('id', { ascending: true })
+            .range(from, to)
+        );
+      } catch (orderedError) {
+        console.error('Error fetching ordered vehicles:', orderedError);
+      }
 
       const inBestellingCount = orderedVehicles?.length || 0;
 
