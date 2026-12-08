@@ -184,8 +184,8 @@ export const featureAccess: Record<string, (role: Role) => boolean> = {
   prijslijst: (r) =>
     isAdminRole(r) || r === "manager" || r === "aftersales_manager" || r === "werkplaats_chef" ||
     r === "verkoper",
-  /** Handmatige facturen opmaken. */
-  "handmatige-facturen": (r) => isAdminRole(r) || r === "aftersales_manager",
+  /** Handmatige facturen opmaken (knop "Nieuwe factuur"); directeur via RLS wi_insert_directeur. */
+  "handmatige-facturen": (r) => isAdminRole(r) || r === "aftersales_manager" || r === "operationeel_directeur",
   /**
    * Externe goedgekeurde werkorders zonder factuur alsnog factureren of als "geen factuur nodig"
    * wegklikken (cockpit + vangnet). Gelijk aan de rolcheck in werkorder_factuur_niet_nodig en

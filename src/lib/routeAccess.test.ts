@@ -279,8 +279,8 @@ describe("prijschecker + handmatige facturen", () => {
     }
   });
 
-  it("handmatige facturen alleen voor owner/admin/aftersales_manager", () => {
-    for (const r of ["owner", "admin", "aftersales_manager"]) {
+  it("handmatige facturen voor owner/admin/aftersales_manager/operationeel directeur", () => {
+    for (const r of ["owner", "admin", "aftersales_manager", "operationeel_directeur"]) {
       expect(featureAccess["handmatige-facturen"](r)).toBe(true);
     }
     for (const r of ["manager", "verkoper", "werkplaats_chef", "monteur", "administratie"]) {
@@ -297,8 +297,8 @@ describe("prijschecker + handmatige facturen", () => {
     }
   });
 
-  it("losse handmatige facturen blijven zonder operationeel directeur", () => {
-    expect(featureAccess["handmatige-facturen"]("operationeel_directeur")).toBe(false);
+  it("operationeel directeur mag de pagina Nieuwe factuur openen", () => {
+    expect(canAccessRoute("operationeel_directeur", "/werkplaats/facturen/nieuw")).toEqual({ allowed: true });
   });
 });
 
